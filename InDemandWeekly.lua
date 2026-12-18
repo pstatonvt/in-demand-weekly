@@ -1288,6 +1288,7 @@ end
 -- Our own frame only: nothing of the game's window is moved, shown, hidden or
 -- written to, so its secure code stays untainted.
 local CARD_W, CARD_ROW, CARD_PAD = 240, 30, 10
+local FinishCard -- defined with the card animation below
 
 function Finder.Attach()
     if Finder.button or not LFGBrowseFrame then return end
@@ -1334,7 +1335,7 @@ function Finder.Attach()
     close:SetScript("OnClick", function()
         GameTooltip:Hide()
         db.showCard = false
-        Finder.UpdateCard()
+        Finder.UpdateCard(true)
         Print("Weekly Dungeon Filter hidden. Click the small icon beside Looking For Group (or type /idw filter) to bring it back.")
     end)
 
@@ -1485,6 +1486,8 @@ function Finder.Attach()
         self:SetHeight(52 + n * CARD_ROW + 6 + 24 + 6 + 24 + 10 + 1 + 8 + 20 + 4 + 20 + statusH + CARD_PAD)
     end
     card:SetScript("OnShow", function(self) Safe("card", self.UpdateLabel, self) end)
+    -- The window closed mid-glide: settle where the setting says.
+    card:SetScript("OnHide", function(self) if self.animDir then FinishCard(self) end end)
     local b = card
     -- The game's own search replaces ours: drop our "Showing" note.
     if hooksecurefunc and LFGBrowse_DoSearch then
@@ -1520,7 +1523,7 @@ function Finder.Attach()
     tab:SetScript("OnClick", function()
         GameTooltip:Hide()
         db.showCard = true
-        Finder.UpdateCard()
+        Finder.UpdateCard(true)
     end)
     Finder.reopen = tab
 
@@ -1530,11 +1533,60 @@ end
 
 -- Shows or hides the card to match the saved setting. The card is our own
 -- frame, so hiding it never touches the game's window.
-function Finder.UpdateCard()
+--
+-- With animate, the card glides closed: it shrinks and fades toward its
+-- top-left corner, where the small reopen icon sits, and grows back out of
+-- it when opened. Progress runs from 0 (closed) to 1 (open), so reversing
+-- half way (closing then opening quickly) carries on smoothly from where
+-- it is.
+local ANIM_TIME = 0.22
+local ANIM_MIN_SCALE = 0.12 -- about the size of the reopen icon
+
+local function SetCardProgress(card, p)
+    card.animP = p
+    local e = p * p * (3 - 2 * p) -- ease in and out
+    card:SetScale(ANIM_MIN_SCALE + (1 - ANIM_MIN_SCALE) * e)
+    card:SetAlpha(e)
+end
+
+FinishCard = function(card)
+    card:SetScript("OnUpdate", nil)
+    card.animDir = nil
+    SetCardProgress(card, 1)
+    card:SetShown(db.showCard)
+    if Finder.reopen then
+        Finder.reopen:SetAlpha(1)
+        Finder.reopen:SetShown(not db.showCard)
+    end
+end
+
+local function AnimateCard(card, elapsed)
+    local p = (card.animP or 1) + card.animDir * (elapsed or 0) / ANIM_TIME
+    if (card.animDir > 0 and p >= 1) or (card.animDir < 0 and p <= 0) then
+        FinishCard(card)
+        return
+    end
+    SetCardProgress(card, p)
+end
+
+function Finder.UpdateCard(animate)
     local card = Finder.button
     if not card then return end
-    if db.showCard then card:Show() else card:Hide() end
-    if Finder.reopen then Finder.reopen:SetShown(not db.showCard) end
+    -- Only animate what the player can see; otherwise just snap.
+    if not (animate and card.SetScale and LFGBrowseFrame and LFGBrowseFrame:IsVisible()) then
+        FinishCard(card)
+        return
+    end
+    if db.showCard then
+        if not card:IsShown() then SetCardProgress(card, 0) end
+        if Finder.reopen then Finder.reopen:Hide() end
+        card:Show()
+        card.animDir = 1
+    else
+        if not card:IsShown() then FinishCard(card); return end
+        card.animDir = -1
+    end
+    card:SetScript("OnUpdate", function(self, elapsed) Safe("card animation", AnimateCard, self, elapsed) end)
 end
 
 ---------------------------------------------------------------------------
@@ -1559,7 +1611,7 @@ local function CreateSettingsPage()
         { "Open the panel when I take the quest", "Shows the three items and their dungeons as soon as you accept the quest.", "openOnAccept" },
         { "Skip dungeons I'm done with", "Searching and listing leave out dungeons whose item you already have.", "skipDone" },
         { "Alert me about new groups", "A sound and a message when a new group appears for this week's dungeons.", "alertGroups" },
-        { "Show the Weekly Dungeon Filter", "The card beside the Looking For Group window. Its x hides it.", "showCard", function() Finder.UpdateCard() end },
+        { "Show the Weekly Dungeon Filter", "The card beside the Looking For Group window. Its x hides it.", "showCard", function() Finder.UpdateCard(true) end },
     }
     local prev = d
     for _, o in ipairs(opts) do
@@ -1737,7 +1789,7 @@ SlashCmdList.INDEMANDWEEKLY = function(msg)
         Refresh()
     elseif cmd == "filter" or cmd == "card" then
         db.showCard = not db.showCard
-        Finder.UpdateCard()
+        Finder.UpdateCard(true)
         Print(db.showCard and "Weekly Dungeon Filter shown beside Looking For Group."
             or "Weekly Dungeon Filter hidden. Type /idw filter to bring it back.")
     elseif cmd == "minimap" then
