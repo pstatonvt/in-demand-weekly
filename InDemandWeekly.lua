@@ -101,6 +101,7 @@ local DEFAULTS = {
     skipDone = true,     -- leave out dungeons whose item you already have
     alertGroups = true,  -- sound and message when a new group appears for your dungeons
     autoBlocked = false, -- the game refused a background search once: never try again
+    welcomed = false,
     week = nil,          -- { quest, resetAt, source, title }
     history = {},        -- { { resetAt, quest }, ... } oldest first
     learned = {},        -- [itemID] = dungeon key or zone name where it was seen dropping
@@ -120,7 +121,7 @@ local function IsSecret(v) return issecretvalue ~= nil and issecretvalue(v) and 
 local function Sanitize()
     if type(InDemandWeeklyDB) ~= "table" then InDemandWeeklyDB = {} end
     db = InDemandWeeklyDB
-    for _, k in ipairs({ "showMinimap", "shareGuild", "shareParty", "openOnAccept", "skipDone", "alertGroups", "autoBlocked" }) do
+    for _, k in ipairs({ "showMinimap", "shareGuild", "shareParty", "openOnAccept", "skipDone", "alertGroups", "autoBlocked", "welcomed" }) do
         if type(db[k]) ~= "boolean" then db[k] = DEFAULTS[k] end
     end
     db.minimapAngle = IsNumber(db.minimapAngle) and (db.minimapAngle % 360) or DEFAULTS.minimapAngle
@@ -257,6 +258,7 @@ end
 -- This week's quest
 ---------------------------------------------------------------------------
 local SOURCE_RANK = { manual = 4, log = 3, pix = 3, friend = 1 }
+local Finder = {}
 local Comms
 
 local function CurrentWeek()
@@ -348,32 +350,55 @@ end
 -- week (taken but not finished before the reset), so holding one says nothing
 -- about what Pix offers this week.
 local function LogQuests()
-    local list = {}
+    local list, extra = {}, {}
     for _, s in ipairs(SETS) do
         if OnQuest(s.quest) then list[#list + 1] = s.quest end
     end
     for id in pairs(db.unknownSets) do
-        if OnQuest(id) then list[#list + 1] = id end
+        if OnQuest(id) then extra[#extra + 1] = id end
+    end
+    table.sort(extra)
+    for _, id in ipairs(extra) do list[#list + 1] = id end
+    -- This week's set first, when you hold it.
+    local w = CurrentWeek()
+    if w then
+        for i, id in ipairs(list) do
+            if id == w.quest and i > 1 then table.remove(list, i); table.insert(list, 1, id); break end
+        end
     end
     return list
 end
 
+local logPick = 1 -- which of several held In Demand quests is shown (the › button)
+
 -- The quest the addon works from: the one in your quest log, whichever week
 -- it's from (that's the one you can still hand in); otherwise this week's.
 -- Returns questID, fromLog, this week's record.
+-- Returns questID, fromLog, this week's record, how many you hold, which one.
 local function ShownQuest()
     local w = CurrentWeek()
     local log = LogQuests()
     if #log > 0 then
-        if w then
-            for _, id in ipairs(log) do
-                if id == w.quest then return id, true, w end
-            end
-        end
-        return log[1], true, w
+        if logPick > #log then logPick = 1 end
+        return log[logPick], true, w, #log, logPick
     end
-    if w then return w.quest, false, w end
-    return nil, false, nil
+    logPick = 1
+    if w then return w.quest, false, w, 0, 0 end
+    return nil, false, nil, 0, 0
+end
+
+local function NextLogQuest()
+    logPick = logPick + 1
+    if logPick > #LogQuests() then logPick = 1 end
+    Finder.lastSearch = nil
+    if Refresh then Refresh() end
+end
+
+local function LevelNote()
+    local ok, level = pcall(UnitLevel, "player")
+    if ok and IsNumber(level) and level > 0 and level < 60 then
+        return "Pix's quest needs level 60 (you're " .. level .. ")."
+    end
 end
 
 local function CharKey()
@@ -599,12 +624,21 @@ function Comms.OnMessage(prefix, msg, channel, sender)
     end
     if channel == "RAID" or channel == "INSTANCE_CHAT" then channel = "PARTY" end
     if msg == "Q" then
-        if CurrentWeek() then Comms.Announce(channel) end
+        if not CurrentWeek() then return end
+        -- Everyone with the addon hears the question: answer after a short random
+        -- wait, and not at all if someone else answers first.
+        Comms.answered = false
+        local wait = 1 + math.random() * 5
+        C_Timer.After(wait, function()
+            if not Comms.answered then Comms.Announce(channel) end
+        end)
         return
     end
     local q, r = msg:match("^W:(%d+):(%d+)$")
     q, r = tonumber(q), tonumber(r)
     if not (q and r) then return end
+    local cur = CurrentWeek()
+    if cur and cur.quest == q then Comms.answered = true end
     -- Only In Demand quests, and only a reset still ahead of us.
     if not (SET_BY_QUEST[q] or db.unknownSets[q]) and not (q >= 90000 and q < 200000) then return end
     if r <= Now() or r > Now() + 8 * 86400 then return end
@@ -620,7 +654,6 @@ end
 ---------------------------------------------------------------------------
 -- Looking For Group window
 ---------------------------------------------------------------------------
-local Finder = {}
 local activityCache
 
 -- Activity IDs in the Looking For Group list for each of our dungeons.
@@ -647,7 +680,7 @@ function Finder.Activities()
                 end
                 if #hit == 0 then
                     for _, d in ipairs(DUNGEONS) do
-                        if (d.base and text:find(d.base, 1, true)) or (not d.base and info.mapID == d.inst) then
+                        if (d.base and text:find(d.base, 1, true)) or (IsNumber(info.mapID) and info.mapID == d.inst) then
                             hit[#hit + 1] = d
                         end
                     end
@@ -858,10 +891,12 @@ function Finder.AutoSearch()
     if IsInInstance and select(1, IsInInstance()) then return end
     if LFGParentFrame and LFGParentFrame:IsShown() then return end
     if not (C_LFGList and C_LFGList.Search) then return end
-    local problem, ids, category = Prepare("search")
+    if IsInRaid and IsInRaid() then return end
+    if GetNumGroupMembers and IsInGroup and IsInGroup() and (GetNumGroupMembers() or 0) >= 5 then return end
+    local problem, ids, category, found = Prepare("search")
     if problem then return end
     autoPending = true
-    pcall(C_LFGList.Search, category, 0, 0, nil, false, nil, ids)
+    if pcall(C_LFGList.Search, category, 0, 0, nil, false, nil, ids) then Finder.lastSearch = found end
     C_Timer.After(1, function() autoPending = false end)
 end
 
@@ -1159,6 +1194,10 @@ local function RefreshWeek()
                 friend = "from " .. tostring(w.who or "a friend") })[w.source] or ""
             line = (done and Color(GOOD, "Turned in this week") or "Not taken yet") .. "  ·  " .. src
         end
+        local held = select(4, ShownQuest())
+        if held > 1 then line = line .. "  ·  " .. held .. " In Demand quests: /idw next" end
+        local lvl = LevelNote()
+        if lvl and not fromLog then line = line .. "  ·  " .. Color(WARN, lvl) end
         panel.source:SetText(line)
         local items = WeekItems(q)
         for i, item in ipairs(items) do
@@ -1276,7 +1315,11 @@ function Finder.Attach()
 
     card.set = Text(card, 11, TEXT_DIM)
     card.set:SetPoint("TOPLEFT", 10, -34)
-    card.set:SetPoint("RIGHT", -10, 0)
+    card.set:SetPoint("RIGHT", -34, 0)
+    card.nextQuest = Button(card, ">", 20, function() NextLogQuest() end,
+        { "You hold more than one In Demand quest. Show the next one." })
+    card.nextQuest:SetHeight(16)
+    card.nextQuest:SetPoint("TOPRIGHT", -10, -31)
 
     card.rows = {}
     for i = 1, 3 do
@@ -1345,8 +1388,9 @@ function Finder.Attach()
 
 
     function card:UpdateLabel()
-        local q, fromLog, w = ShownQuest()
+        local q, fromLog, w, held, pick = ShownQuest()
         for _, r in ipairs(self.rows) do r:Hide() end
+        self.nextQuest:SetShown(held > 1)
         local controls = { self.search, self.list, self.skip, self.alert }
         if not q then
             self.set:SetText("")
@@ -1361,7 +1405,7 @@ function Finder.Attach()
         self.skip:Update(); self.alert:Update()
         local done = QuestDone(q)
         local older = fromLog and w and w.quest ~= q
-        self.set:SetText((fromLog and "Your quest: " or "This week: ") .. QuestTitle(q)
+        self.set:SetText((fromLog and (held > 1 and ("Your quest " .. pick .. "/" .. held .. ": ") or "Your quest: ") or "This week: ") .. QuestTitle(q)
             .. (older and Color(WARN, " (older)") or "") .. (done and Color(GOOD, "  (turned in)") or ""))
         local unknown = 0
         for i, item in ipairs(WeekItems(q)) do
@@ -1398,14 +1442,18 @@ function Finder.Attach()
         if Finder.lastSearch and #Finder.lastSearch > 0 then
             notes[#notes + 1] = Color(GOOD, "Filter on") .. ": showing " .. #Finder.lastSearch .. " dungeon" .. (#Finder.lastSearch == 1 and "" or "s") .. "."
         end
-        if #targets == 0 and n > 0 and unknown < n then
-            notes[#notes + 1] = Color(GOOD, "You have everything for this week.")
+        if done and db.skipDone then
+            notes[#notes + 1] = Color(GOOD, "Turned in. ") .. "Untick Skip to help others with these dungeons."
+        elseif #targets == 0 and n > 0 and unknown < n then
+            notes[#notes + 1] = Color(GOOD, "You have everything. ") .. "Untick Skip to search anyway."
         elseif not canList and #targets > 0 then
             notes[#notes + 1] = whyNot
         end
         if unknown > 0 then
             notes[#notes + 1] = unknown .. " unknown dungeon" .. (unknown == 1 and " isn't" or "s aren't") .. " searched yet."
         end
+        local lvl = LevelNote()
+        if lvl and not fromLog then notes[#notes + 1] = Color(WARN, lvl) end
         self.status:SetText(table.concat(notes, "\n"))
         local statusH = #notes > 0 and ((self.status.GetStringHeight and self.status:GetStringHeight() or 12) + 10) or 0
         -- rows, search, list, divider, two options, status, bottom padding
@@ -1577,6 +1625,7 @@ local function Help()
     print("   /idw dungeons - every dungeon of level 50 and up")
     print("   /idw find - search Looking For Group for this week's dungeons")
     print("   /idw list - list yourself or your group for this week's dungeons")
+    print("   /idw next - show your next In Demand quest, if you hold more than one")
     print("   /idw set 1-4 - say which set it is yourself (1 Blackrock, 2 Dire Maul, 3 and 4 the others)")
     print("   /idw share - tell your guild and group which set is up")
     print("   /idw forget - forget this week's set")
@@ -1607,6 +1656,8 @@ SlashCmdList.INDEMANDWEEKLY = function(msg)
         SetWeek(s.quest, "manual")
         Print("this week's set is now " .. Color(ACCENT, QuestTitle(s.quest)) .. ".")
         Refresh(true)
+    elseif cmd == "next" then
+        if #LogQuests() > 1 then NextLogQuest(); PrintWeek() else Print("you hold one In Demand quest or none.") end
     elseif cmd == "list" then
         Finder.List()
     elseif cmd == "share" then
@@ -1658,6 +1709,10 @@ local function Initialize()
         Safe("login", function()
             ScanQuestLog()
             Comms.Ask("GUILD")
+            if not db.welcomed then
+                db.welcomed = true
+                Print("type /idw to see this week's In Demand set. Open Looking For Group for the Weekly Dungeon Filter.")
+            end
             Refresh()
         end)
     end)
