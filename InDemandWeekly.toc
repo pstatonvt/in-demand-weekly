@@ -1,7 +1,7 @@
 ## Interface: 16001
 ## Title: |cffff7d0aIn Demand Weekly|r
 ## Notes: Knows which of Pix Xizzix's weekly In Demand quests is up, which bosses drop its items, and searches Looking For Group for those dungeons. Type /idw.
-## Version: 1.1.0
+## Version: 1.1.1
 ## Author: pstatonvt
 ## IconTexture: Interface\AddOns\InDemandWeekly\media\icon
 ## SavedVariables: InDemandWeeklyDB

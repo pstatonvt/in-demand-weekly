@@ -17,6 +17,8 @@
 - **Skip what you're done with.** If you already have a dungeon's item (or have turned the quest in), searching and listing leave that dungeon out. You can turn this off on the card.
 - **List your group.** "List my group for these" lists you, or your group if you lead it, in Looking For Group for the dungeons you still need. If you're already listed, it changes your listing to those dungeons instead. The game's listing has no title field, so the dungeons themselves show what you're running.
 - **Alerts for new groups.** A sound, an on-screen warning and a chat line appear when a new group shows up for your dungeons. While you're out in the world with the window closed, the addon also searches quietly once a minute, so you don't have to keep refreshing. If the game only allows searches on a click, the addon stops searching in the background and alerts come from your own searches.
+- **Your settings stick.** The Skip and Alert ticks, and whether the card is shown, are saved and carry over between logins and to your other characters.
+- **Don't want the card?** The x in its top-right corner hides it, and it stays hidden. Bring it back with `/idw filter` or under Esc > Options > AddOns.
 - **Every level 50+ dungeon.** The "All dungeons" tab lists each one with its level range and last boss, and highlights this week's dungeons.
 - **Prediction.** When this week's set isn't known yet, the addon shows last week's set and the set that followed it the last time it came up.
 - Shows a minimap button (works with button collectors) and a page under Esc > Options > AddOns.
@@ -34,6 +36,7 @@
 | `/idw set 1-4` | Set this week's quest yourself (1 Blackrock, 2 Dire Maul, 3 and 4 the others) |
 | `/idw share` | Tell your guild and group which set is up |
 | `/idw forget` | Forget this week's set |
+| `/idw filter` | Show or hide the Weekly Dungeon Filter card |
 | `/idw minimap` | Show or hide the minimap button |
 
 Minimap button: left-click shows this week's set, right-click shows all dungeons, and dragging moves the button.

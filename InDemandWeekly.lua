@@ -100,6 +100,7 @@ local DEFAULTS = {
     openOnAccept = true,
     skipDone = true,     -- leave out dungeons whose item you already have
     alertGroups = true,  -- sound and message when a new group appears for your dungeons
+    showCard = true,     -- the Weekly Dungeon Filter card beside Looking For Group
     autoBlocked = false, -- the game refused a background search once: never try again
     welcomed = false,
     week = nil,          -- { quest, resetAt, source, title }
@@ -121,7 +122,7 @@ local function IsSecret(v) return issecretvalue ~= nil and issecretvalue(v) and 
 local function Sanitize()
     if type(InDemandWeeklyDB) ~= "table" then InDemandWeeklyDB = {} end
     db = InDemandWeeklyDB
-    for _, k in ipairs({ "showMinimap", "shareGuild", "shareParty", "openOnAccept", "skipDone", "alertGroups", "autoBlocked", "welcomed" }) do
+    for _, k in ipairs({ "showMinimap", "shareGuild", "shareParty", "openOnAccept", "skipDone", "alertGroups", "showCard", "autoBlocked", "welcomed" }) do
         if type(db[k]) ~= "boolean" then db[k] = DEFAULTS[k] end
     end
     db.minimapAngle = IsNumber(db.minimapAngle) and (db.minimapAngle % 360) or DEFAULTS.minimapAngle
@@ -1313,6 +1314,30 @@ function Finder.Attach()
     title:SetPoint("LEFT", logo, "RIGHT", 6, 0)
     title:SetText("Weekly Dungeon Filter")
 
+    local close = CreateFrame("Button", nil, head)
+    close:SetSize(22, 22)
+    close:SetPoint("RIGHT", -2, 0)
+    local x = Text(close, 14, TEXT_DIM, "CENTER")
+    x:SetPoint("CENTER")
+    x:SetText("x")
+    close:SetScript("OnEnter", function(self)
+        x:SetTextColor(1, 1, 1)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:AddLine("Hide the Weekly Dungeon Filter", 1, 1, 1)
+        GameTooltip:AddLine("Bring it back with /idw filter or in Esc > Options > AddOns.", TEXT_DIM[1], TEXT_DIM[2], TEXT_DIM[3], true)
+        GameTooltip:Show()
+    end)
+    close:SetScript("OnLeave", function()
+        x:SetTextColor(TEXT_DIM[1], TEXT_DIM[2], TEXT_DIM[3])
+        GameTooltip:Hide()
+    end)
+    close:SetScript("OnClick", function()
+        GameTooltip:Hide()
+        db.showCard = false
+        Finder.UpdateCard()
+        Print("Weekly Dungeon Filter hidden. Type /idw filter to bring it back.")
+    end)
+
     card.set = Text(card, 11, TEXT_DIM)
     card.set:SetPoint("TOPLEFT", 10, -34)
     card.set:SetPoint("RIGHT", -34, 0)
@@ -1470,6 +1495,15 @@ function Finder.Attach()
     end
     Finder.button = b
     b:UpdateLabel()
+    Finder.UpdateCard()
+end
+
+-- Shows or hides the card to match the saved setting. The card is our own
+-- frame, so hiding it never touches the game's window.
+function Finder.UpdateCard()
+    local card = Finder.button
+    if not card then return end
+    if db.showCard then card:Show() else card:Hide() end
 end
 
 ---------------------------------------------------------------------------
@@ -1494,6 +1528,7 @@ local function CreateSettingsPage()
         { "Open the panel when I take the quest", "Shows the three items and their dungeons as soon as you accept the quest.", "openOnAccept" },
         { "Skip dungeons I'm done with", "Searching and listing leave out dungeons whose item you already have.", "skipDone" },
         { "Alert me about new groups", "A sound and a message when a new group appears for this week's dungeons.", "alertGroups" },
+        { "Show the Weekly Dungeon Filter", "The card beside the Looking For Group window. Its x hides it.", "showCard", function() Finder.UpdateCard() end },
     }
     local prev = d
     for _, o in ipairs(opts) do
@@ -1625,6 +1660,7 @@ local function Help()
     print("   /idw dungeons - every dungeon of level 50 and up")
     print("   /idw find - search Looking For Group for this week's dungeons")
     print("   /idw list - list yourself or your group for this week's dungeons")
+    print("   /idw filter - show or hide the Weekly Dungeon Filter beside Looking For Group")
     print("   /idw next - show your next In Demand quest, if you hold more than one")
     print("   /idw set 1-4 - say which set it is yourself (1 Blackrock, 2 Dire Maul, 3 and 4 the others)")
     print("   /idw share - tell your guild and group which set is up")
@@ -1668,6 +1704,11 @@ SlashCmdList.INDEMANDWEEKLY = function(msg)
         db.week = nil
         Print("forgot this week's set.")
         Refresh()
+    elseif cmd == "filter" or cmd == "card" then
+        db.showCard = not db.showCard
+        Finder.UpdateCard()
+        Print(db.showCard and "Weekly Dungeon Filter shown beside Looking For Group."
+            or "Weekly Dungeon Filter hidden. Type /idw filter to bring it back.")
     elseif cmd == "minimap" then
         db.showMinimap = not db.showMinimap
         UpdateMinimapButton()
