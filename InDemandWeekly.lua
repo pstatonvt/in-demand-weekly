@@ -1324,7 +1324,7 @@ function Finder.Attach()
         x:SetTextColor(1, 1, 1)
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
         GameTooltip:AddLine("Hide the Weekly Dungeon Filter", 1, 1, 1)
-        GameTooltip:AddLine("Bring it back with /idw filter or in Esc > Options > AddOns.", TEXT_DIM[1], TEXT_DIM[2], TEXT_DIM[3], true)
+        GameTooltip:AddLine("A small icon stays in its place: click it to bring the card back.", TEXT_DIM[1], TEXT_DIM[2], TEXT_DIM[3], true)
         GameTooltip:Show()
     end)
     close:SetScript("OnLeave", function()
@@ -1335,7 +1335,7 @@ function Finder.Attach()
         GameTooltip:Hide()
         db.showCard = false
         Finder.UpdateCard()
-        Print("Weekly Dungeon Filter hidden. Type /idw filter to bring it back.")
+        Print("Weekly Dungeon Filter hidden. Click the small icon beside Looking For Group (or type /idw filter) to bring it back.")
     end)
 
     card.set = Text(card, 11, TEXT_DIM)
@@ -1494,6 +1494,36 @@ function Finder.Attach()
         end)
     end
     Finder.button = b
+
+    -- While the card is closed, a small tab with the addon's icon sits where it
+    -- was, so it's one click to bring it back.
+    local tab = CreateFrame("Button", nil, LFGBrowseFrame)
+    tab:SetSize(30, 30)
+    tab:SetFrameStrata("HIGH")
+    tab:SetPoint("TOPLEFT", LFGParentFrame or LFGBrowseFrame, "TOPRIGHT", 6, 0)
+    AddBackdrop(tab, PANEL_BG, PANEL_BORDER)
+    local ti = tab:CreateTexture(nil, "ARTWORK")
+    ti:SetSize(20, 20)
+    ti:SetPoint("CENTER")
+    ti:SetTexture(ICON_PATH)
+    local glow = tab:CreateTexture(nil, "HIGHLIGHT")
+    glow:SetPoint("TOPLEFT", 1, -1)
+    glow:SetPoint("BOTTOMRIGHT", -1, 1)
+    glow:SetColorTexture(ACCENT[1], ACCENT[2], ACCENT[3], 0.2)
+    tab:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:AddLine("Weekly Dungeon Filter", ACCENT[1], ACCENT[2], ACCENT[3])
+        GameTooltip:AddLine("Click to show it again.", 1, 1, 1)
+        GameTooltip:Show()
+    end)
+    tab:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    tab:SetScript("OnClick", function()
+        GameTooltip:Hide()
+        db.showCard = true
+        Finder.UpdateCard()
+    end)
+    Finder.reopen = tab
+
     b:UpdateLabel()
     Finder.UpdateCard()
 end
@@ -1504,6 +1534,7 @@ function Finder.UpdateCard()
     local card = Finder.button
     if not card then return end
     if db.showCard then card:Show() else card:Hide() end
+    if Finder.reopen then Finder.reopen:SetShown(not db.showCard) end
 end
 
 ---------------------------------------------------------------------------
