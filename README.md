@@ -2,6 +2,8 @@
 
 **In Demand Weekly** is for WoW Forever. Each week, Pix Xizzix in Booty Bay offers one "In Demand" quest. It asks for three items, each dropped by the last boss of a different dungeon. This addon tracks which set is up this week and where each item drops, and it can search the Looking For Group window for just those three dungeons.
 
+![The Weekly Dungeon Filter card beside the Looking For Group window](assets/screenshot-card.png)
+
 ## Features
 
 - **This week's set.** The addon learns which set is up when you take the quest, when you talk to Pix, or when a guildmate or party member who also runs the addon tells it. It remembers the set until the weekly reset.

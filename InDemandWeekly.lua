@@ -76,7 +76,7 @@ local SETS = {
         { id = 272024, name = "Grain Shipment Records",        dungeon = "STRATU", guess = true },
         { id = 272025, name = "Dathrohan's Correspondence",    dungeon = "STRATL", guess = true },
     } },
-    { quest = 96088, items = {
+    { quest = 96088, title = "Titan Relics", items = {
         { id = 272026, name = "Ysera's Tear",                  dungeon = "ST", guess = true },
         { id = 272027, name = "Mark of Xavius" },
         { id = 272028, name = "Freya's Sigil" },
