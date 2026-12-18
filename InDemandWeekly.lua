@@ -980,6 +980,8 @@ end
 
 Refresh = function(open)
     if not initialized or not panel then return end
+    -- The Looking For Group card updates even while this panel is closed.
+    if Finder.button and Finder.button:IsVisible() then Safe("card", Finder.button.UpdateLabel, Finder.button) end
     if open then panel:Show() end
     if not panel:IsShown() then return end
     local week = panel.tab == "week"
@@ -990,7 +992,6 @@ Refresh = function(open)
     panel.tabAll.label:SetTextColor(unpack(week and TEXT_DIM or ACCENT))
     local h = week and RefreshWeek() or RefreshAll()
     panel:SetHeight(h)
-    if Finder.button and Finder.button.UpdateLabel then Finder.button:UpdateLabel() end
 end
 
 local function TogglePanel()
@@ -1003,38 +1004,120 @@ end
 ---------------------------------------------------------------------------
 -- Our own frame only: nothing of the game's window is moved, shown, hidden or
 -- written to, so its secure code stays untainted.
+local CARD_W, CARD_ROW = 214, 30
+
 function Finder.Attach()
     if Finder.button or not LFGBrowseFrame then return end
-    local b = Button(LFGBrowseFrame, "In Demand", 96, function()
-        if Finder.Search() and Finder.button then Finder.button:UpdateLabel() end
-    end, function()
-        local w = CurrentWeek()
-        if not w then return { "This week's set isn't known yet. Visit " .. PIX_NAME .. " in Booty Bay." } end
-        local lines = { "Search for this week's dungeons:" }
-        for _, d in ipairs(WeekDungeons(w.quest)) do lines[#lines + 1] = "  " .. d.name end
-        lines[#lines + 1] = Color(TEXT_DIM, "The game's own Search button goes back to its normal filter.")
-        return lines
-    end)
-    b:SetFrameLevel((LFGBrowseFrame:GetFrameLevel() or 1) + 10)
-    b:SetPoint("TOPLEFT", LFGParentFrame or LFGBrowseFrame, "TOPRIGHT", 2, -30)
-    local logo = b:CreateTexture(nil, "ARTWORK")
-    logo:SetSize(14, 14)
-    logo:SetPoint("LEFT", 5, 0)
+    -- A small solid card to the right of the window, so nothing behind it shows through.
+    local card = CreateFrame("Frame", nil, LFGBrowseFrame)
+    card:SetSize(CARD_W, 150)
+    card:SetFrameStrata("HIGH")
+    card:SetPoint("TOPLEFT", LFGParentFrame or LFGBrowseFrame, "TOPRIGHT", 6, 0)
+    card:EnableMouse(true)
+    AddBackdrop(card, PANEL_BG, PANEL_BORDER)
+
+    local head = CreateFrame("Frame", nil, card)
+    head:SetPoint("TOPLEFT", 1, -1)
+    head:SetPoint("TOPRIGHT", -1, -1)
+    head:SetHeight(26)
+    local hb = head:CreateTexture(nil, "BACKGROUND")
+    hb:SetAllPoints()
+    hb:SetColorTexture(HEADER_BG[1], HEADER_BG[2], HEADER_BG[3], 1)
+    local logo = head:CreateTexture(nil, "ARTWORK")
+    logo:SetSize(16, 16)
+    logo:SetPoint("LEFT", 6, 0)
     logo:SetTexture(ICON_PATH)
-    b.label:ClearAllPoints()
-    b.label:SetPoint("LEFT", logo, "RIGHT", 5, 0)
-    b.shown = Text(b, 10, TEXT_DIM)
-    b.shown:SetPoint("TOPLEFT", b, "BOTTOMLEFT", 0, -3)
-    b.shown:SetWidth(150)
-    function b:UpdateLabel()
-        local w = CurrentWeek()
-        self.label:SetTextColor(unpack(w and TEXT_MAIN or TEXT_DIM))
-        if Finder.lastSearch and #Finder.lastSearch > 0 then
-            self.shown:SetText("Showing:\n" .. table.concat(Finder.lastSearch, "\n"))
-        else
-            self.shown:SetText("")
-        end
+    local title = Text(head, 13, ACCENT)
+    title:SetPoint("LEFT", logo, "RIGHT", 6, 0)
+    title:SetText("Weekly Dungeon Filter")
+
+    card.set = Text(card, 11, TEXT_DIM)
+    card.set:SetPoint("TOPLEFT", 10, -34)
+    card.set:SetPoint("RIGHT", -10, 0)
+
+    card.rows = {}
+    for i = 1, 3 do
+        local r = CreateFrame("Frame", nil, card)
+        r:SetSize(CARD_W - 20, CARD_ROW - 2)
+        r:SetPoint("TOPLEFT", 10, -52 - (i - 1) * CARD_ROW)
+        AddBackdrop(r, ROW_BG, { 0.16, 0.16, 0.18, 1 })
+        r.mark = r:CreateTexture(nil, "ARTWORK")
+        r.mark:SetSize(4, CARD_ROW - 8)
+        r.mark:SetPoint("LEFT", 3, 0)
+        r.name = Text(r, 12)
+        r.name:SetPoint("TOPLEFT", 12, -3)
+        r.name:SetPoint("RIGHT", -6, 0)
+        r.sub = Text(r, 10, TEXT_DIM)
+        r.sub:SetPoint("BOTTOMLEFT", 12, 3)
+        r.sub:SetPoint("RIGHT", -6, 0)
+        card.rows[i] = r
     end
+
+    card.empty = Text(card, 11, TEXT_DIM)
+    card.empty:SetPoint("TOPLEFT", 10, -36)
+    card.empty:SetPoint("RIGHT", -10, 0)
+    card.empty:SetText("This week's set isn't known yet.\n\nTalk to " .. PIX_NAME .. " in Booty Bay, or type /idw set 1-4.")
+
+    card.search = Button(card, "Search these dungeons", CARD_W - 20, function()
+        Finder.Search()
+        card:UpdateLabel()
+    end, { "Shows only groups for the dungeons above.", "The game's own Search button goes back to its normal filter." })
+    card.search:SetHeight(24)
+
+    card.status = Text(card, 10, TEXT_DIM, "CENTER")
+    card.status:SetPoint("TOPLEFT", card.search, "BOTTOMLEFT", 0, -5)
+    card.status:SetPoint("TOPRIGHT", card.search, "BOTTOMRIGHT", 0, -5)
+
+    function card:UpdateLabel()
+        local w = CurrentWeek()
+        for _, r in ipairs(self.rows) do r:Hide() end
+        if not w then
+            self.set:SetText("")
+            self.empty:Show()
+            self.search:Hide()
+            self.status:SetText("")
+            self:SetHeight(110)
+            return
+        end
+        self.empty:Hide()
+        local done = QuestDone(w.quest)
+        self.set:SetText(QuestTitle(w.quest) .. (done and Color(GOOD, "  (turned in)") or ""))
+        local searchable = 0
+        for i, item in ipairs(WeekItems(w.quest)) do
+            local r = self.rows[i]
+            if not r then break end
+            local d, zone, confirmed = ItemSource(item)
+            local have = done or (item.id and ItemCount(item.id) > 0)
+            local c = have and GOOD or (d and ACCENT or TEXT_DIM)
+            r.mark:SetColorTexture(c[1], c[2], c[3], 1)
+            if d then
+                searchable = searchable + 1
+                r.name:SetText(d.name .. ((not confirmed) and Color(WARN, " ?") or ""))
+                r.name:SetTextColor(TEXT_MAIN[1], TEXT_MAIN[2], TEXT_MAIN[3])
+            else
+                r.name:SetText(zone or "Dungeon not known yet")
+                r.name:SetTextColor(TEXT_DIM[1], TEXT_DIM[2], TEXT_DIM[3])
+            end
+            r.sub:SetText(item.name .. (have and Color(GOOD, "  - have it") or ""))
+            r:Show()
+        end
+        local n = math.min(3, #WeekItems(w.quest))
+        self.search:ClearAllPoints()
+        self.search:SetPoint("TOPLEFT", 10, -52 - n * CARD_ROW - 6)
+        self.search:Show()
+        self.search:SetEnabled(searchable > 0)
+        self.search:SetAlpha(searchable > 0 and 1 or 0.45)
+        if Finder.lastSearch and #Finder.lastSearch > 0 then
+            self.status:SetText(Color(GOOD, "Filter on") .. ": showing " .. #Finder.lastSearch .. " dungeon" .. (#Finder.lastSearch == 1 and "" or "s"))
+        elseif searchable < n then
+            self.status:SetText("Unknown dungeons are left out of the search.")
+        else
+            self.status:SetText("")
+        end
+        self:SetHeight(52 + n * CARD_ROW + 6 + 24 + 24)
+    end
+    card:SetScript("OnShow", function(self) Safe("card", self.UpdateLabel, self) end)
+    local b = card
     -- The game's own search replaces ours: drop our "Showing" note.
     if hooksecurefunc and LFGBrowse_DoSearch then
         hooksecurefunc("LFGBrowse_DoSearch", function()
