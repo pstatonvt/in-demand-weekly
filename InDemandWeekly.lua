@@ -856,12 +856,18 @@ local function Button(parent, label, width, onClick, tooltip)
     end)
     b:SetScript("OnClick", function(self, ...) Safe("button", onClick, self, ...) end)
     function b:SetLabel(t) self.label:SetText(t) end
+    -- Disabled: same solid button, dim text, so it reads as "not now" rather than broken.
+    function b:SetUsable(on)
+        self:SetEnabled(on)
+        local c = on and TEXT_MAIN or { 0.42, 0.42, 0.45 }
+        self.label:SetTextColor(c[1], c[2], c[3])
+    end
     return b
 end
 
-local function Checkbox(parent, label, tip, get, set)
+local function Checkbox(parent, label, tip, get, set, width, size)
     local c = CreateFrame("Button", nil, parent)
-    c:SetSize(260, 20)
+    c:SetSize(width or 260, 20)
     local box = CreateFrame("Frame", nil, c)
     box:SetSize(14, 14)
     box:SetPoint("LEFT", 0, 0)
@@ -870,8 +876,9 @@ local function Checkbox(parent, label, tip, get, set)
     mark:SetPoint("TOPLEFT", 3, -3)
     mark:SetPoint("BOTTOMRIGHT", -3, 3)
     mark:SetColorTexture(ACCENT[1], ACCENT[2], ACCENT[3], 1)
-    local t = Text(c, 12)
+    local t = Text(c, size or 12)
     t:SetPoint("LEFT", box, "RIGHT", 8, 0)
+    t:SetPoint("RIGHT", c, "RIGHT", 0, 0)
     t:SetText(label)
     function c:Update() mark:SetShown(get() and true or false) end
     c:SetScript("OnClick", function(self) set(not get()); self:Update() end)
@@ -1167,7 +1174,7 @@ end
 ---------------------------------------------------------------------------
 -- Our own frame only: nothing of the game's window is moved, shown, hidden or
 -- written to, so its secure code stays untainted.
-local CARD_W, CARD_ROW = 214, 30
+local CARD_W, CARD_ROW, CARD_PAD = 240, 30, 10
 
 function Finder.Attach()
     if Finder.button or not LFGBrowseFrame then return end
@@ -1241,25 +1248,28 @@ function Finder.Attach()
     card.list:SetHeight(24)
     card.list:SetPoint("TOPLEFT", card.search, "BOTTOMLEFT", 0, -6)
 
+    card.divider = card:CreateTexture(nil, "ARTWORK")
+    card.divider:SetHeight(1)
+    card.divider:SetColorTexture(0.22, 0.22, 0.25, 1)
+    card.divider:SetPoint("TOPLEFT", card.list, "BOTTOMLEFT", 0, -10)
+    card.divider:SetPoint("TOPRIGHT", card.list, "BOTTOMRIGHT", 0, -10)
+
     card.skip = Checkbox(card, "Skip dungeons I'm done with",
         "Leave out dungeons whose item you already have (or all of them once the quest is turned in).",
-        function() return db.skipDone end, function(v) db.skipDone = v; Finder.lastSearch = nil; card:UpdateLabel() end)
-    card.skip:SetWidth(CARD_W - 20)
-    card.skip:SetPoint("TOPLEFT", card.list, "BOTTOMLEFT", 0, -8)
+        function() return db.skipDone end, function(v) db.skipDone = v; Finder.lastSearch = nil; card:UpdateLabel() end,
+        CARD_W - 2 * CARD_PAD, 11)
+    card.skip:SetPoint("TOPLEFT", card.divider, "BOTTOMLEFT", 0, -8)
     card.alert = Checkbox(card, "Alert me about new groups",
         "A sound and a message when a new group appears for these dungeons, so you don't have to keep refreshing.",
-        function() return db.alertGroups end, function(v) db.alertGroups = v end)
-    card.alert:SetWidth(CARD_W - 20)
-    card.alert:SetPoint("TOPLEFT", card.skip, "BOTTOMLEFT", 0, -2)
+        function() return db.alertGroups end, function(v) db.alertGroups = v end,
+        CARD_W - 2 * CARD_PAD, 11)
+    card.alert:SetPoint("TOPLEFT", card.skip, "BOTTOMLEFT", 0, -4)
 
-    card.status = Text(card, 10, TEXT_DIM, "CENTER")
-    card.status:SetPoint("TOPLEFT", card.alert, "BOTTOMLEFT", 0, -6)
-    card.status:SetPoint("RIGHT", card, "RIGHT", -10, 0)
+    card.status = Text(card, 10, TEXT_DIM, "LEFT")
+    card.status:SetPoint("TOPLEFT", card.alert, "BOTTOMLEFT", 0, -10)
+    card.status:SetWidth(CARD_W - 2 * CARD_PAD)
+    if card.status.SetWordWrap then card.status:SetWordWrap(true) end
 
-    local function SetUsable(b, on)
-        b:SetEnabled(on)
-        b:SetAlpha(on and 1 or 0.45)
-    end
 
     function card:UpdateLabel()
         local w = CurrentWeek()
@@ -1304,19 +1314,27 @@ function Finder.Attach()
         local targets = Finder.Targets() or {}
         self.search:ClearAllPoints()
         self.search:SetPoint("TOPLEFT", 10, -52 - n * CARD_ROW - 6)
-        SetUsable(self.search, #targets > 0)
-        SetUsable(self.list, #targets > 0 and (CanList()))
+        local canList, whyNot = CanList()
+        self.search:SetUsable(#targets > 0)
+        self.list:SetUsable(#targets > 0 and canList)
         self.list:SetLabel(HasListing() and "Update my listing to these" or "List my group for these")
+        -- One short line (or two) under the options saying why things are the way they are.
+        local notes = {}
         if Finder.lastSearch and #Finder.lastSearch > 0 then
-            self.status:SetText(Color(GOOD, "Filter on") .. ": showing " .. #Finder.lastSearch .. " dungeon" .. (#Finder.lastSearch == 1 and "" or "s"))
-        elseif #targets == 0 and n > 0 and unknown < n then
-            self.status:SetText(Color(GOOD, "You have everything for this week."))
-        elseif unknown > 0 then
-            self.status:SetText("Unknown dungeons are left out of the search.")
-        else
-            self.status:SetText("")
+            notes[#notes + 1] = Color(GOOD, "Filter on") .. ": showing " .. #Finder.lastSearch .. " dungeon" .. (#Finder.lastSearch == 1 and "" or "s") .. "."
         end
-        self:SetHeight(52 + n * CARD_ROW + 6 + 24 + 6 + 24 + 8 + 20 + 2 + 20 + 26)
+        if #targets == 0 and n > 0 and unknown < n then
+            notes[#notes + 1] = Color(GOOD, "You have everything for this week.")
+        elseif not canList and #targets > 0 then
+            notes[#notes + 1] = whyNot
+        end
+        if unknown > 0 then
+            notes[#notes + 1] = unknown .. " unknown dungeon" .. (unknown == 1 and " isn't" or "s aren't") .. " searched yet."
+        end
+        self.status:SetText(table.concat(notes, "\n"))
+        local statusH = #notes > 0 and ((self.status.GetStringHeight and self.status:GetStringHeight() or 12) + 10) or 0
+        -- rows, search, list, divider, two options, status, bottom padding
+        self:SetHeight(52 + n * CARD_ROW + 6 + 24 + 6 + 24 + 10 + 1 + 8 + 20 + 4 + 20 + statusH + CARD_PAD)
     end
     card:SetScript("OnShow", function(self) Safe("card", self.UpdateLabel, self) end)
     local b = card
