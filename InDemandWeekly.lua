@@ -106,6 +106,7 @@ local DEFAULTS = {
     learned = {},        -- [itemID] = dungeon key or zone name where it was seen dropping
     titles = {},         -- [questID] = title seen in game
     unknownSets = {},    -- [questID] = { title, objectives = { text, ... } }
+    accepted = {},       -- ["Name-Realm"] = { [questID] = reset time of the week it was taken }
     panelPos = nil,
 }
 
@@ -123,7 +124,7 @@ local function Sanitize()
         if type(db[k]) ~= "boolean" then db[k] = DEFAULTS[k] end
     end
     db.minimapAngle = IsNumber(db.minimapAngle) and (db.minimapAngle % 360) or DEFAULTS.minimapAngle
-    for _, k in ipairs({ "history", "learned", "titles", "unknownSets" }) do
+    for _, k in ipairs({ "history", "learned", "titles", "unknownSets", "accepted" }) do
         if type(db[k]) ~= "table" then db[k] = {} end
     end
     local w = db.week
@@ -142,6 +143,16 @@ local function Sanitize()
     end
     for id, v in pairs(db.unknownSets) do
         if not IsNumber(id) or type(v) ~= "table" or type(v.title) ~= "string" then db.unknownSets[id] = nil end
+    end
+    local oldest = ((GetServerTime and GetServerTime()) or time()) - 90 * 86400
+    for who, quests in pairs(db.accepted) do
+        if type(who) ~= "string" or type(quests) ~= "table" then
+            db.accepted[who] = nil
+        else
+            for id, r in pairs(quests) do
+                if not IsNumber(id) or not IsNumber(r) or r < oldest then quests[id] = nil end
+            end
+        end
     end
     local p = db.panelPos
     if type(p) ~= "table" or type(p[1]) ~= "string" or not IsNumber(p[3]) or not IsNumber(p[4]) then db.panelPos = nil end
@@ -333,16 +344,67 @@ local function WeekDungeons(questID)
     return list
 end
 
--- Read the quest log: the In Demand quest you hold or finished this week.
-local function ScanQuestLog()
+-- In Demand quests in your quest log. One can be left over from an earlier
+-- week (taken but not finished before the reset), so holding one says nothing
+-- about what Pix offers this week.
+local function LogQuests()
+    local list = {}
     for _, s in ipairs(SETS) do
-        if OnQuest(s.quest) then SetWeek(s.quest, "log") return end
-    end
-    for _, s in ipairs(SETS) do
-        if QuestDone(s.quest) then SetWeek(s.quest, "log") return end
+        if OnQuest(s.quest) then list[#list + 1] = s.quest end
     end
     for id in pairs(db.unknownSets) do
-        if OnQuest(id) or QuestDone(id) then SetWeek(id, "log") return end
+        if OnQuest(id) then list[#list + 1] = id end
+    end
+    return list
+end
+
+-- The quest the addon works from: the one in your quest log, whichever week
+-- it's from (that's the one you can still hand in); otherwise this week's.
+-- Returns questID, fromLog, this week's record.
+local function ShownQuest()
+    local w = CurrentWeek()
+    local log = LogQuests()
+    if #log > 0 then
+        if w then
+            for _, id in ipairs(log) do
+                if id == w.quest then return id, true, w end
+            end
+        end
+        return log[1], true, w
+    end
+    if w then return w.quest, false, w end
+    return nil, false, nil
+end
+
+local function CharKey()
+    local name = UnitName and UnitName("player") or "?"
+    local realm = GetRealmName and GetRealmName() or "?"
+    return tostring(name) .. "-" .. tostring(realm)
+end
+
+local function RememberAccepted(questID)
+    local key = CharKey()
+    db.accepted[key] = db.accepted[key] or {}
+    db.accepted[key][questID] = NextReset() or (Now() + 7 * 86400)
+end
+
+-- Taken in an earlier week (and maybe handed in late, after the reset)?
+local function TakenEarlier(questID)
+    local rec = db.accepted[CharKey()]
+    rec = rec and rec[questID]
+    local reset = NextReset()
+    return rec ~= nil and reset ~= nil and not SameWeek(rec, reset)
+end
+
+-- At login: a set turned in this week tells us the week (the flag clears at
+-- the reset), unless it was a leftover from an earlier week. A quest merely
+-- held in the log says nothing about this week.
+local function ScanQuestLog()
+    for _, s in ipairs(SETS) do
+        if QuestDone(s.quest) and not TakenEarlier(s.quest) then SetWeek(s.quest, "log") return end
+    end
+    for id in pairs(db.unknownSets) do
+        if QuestDone(id) and not TakenEarlier(id) then SetWeek(id, "log") return end
     end
 end
 
@@ -376,6 +438,7 @@ local function OnQuestAccepted(questID)
     if not SET_BY_QUEST[questID] and not IsInDemandTitle(title) then return end
     if title and IsInDemandTitle(title) then db.titles[questID] = title end
     LearnUnknownQuest(questID, title)
+    RememberAccepted(questID)
     SetWeek(questID, "log")
     Print("this week's set is " .. Color(ACCENT, QuestTitle(questID)) .. ".")
     if db.openOnAccept and Refresh then Refresh(true) end
@@ -603,11 +666,11 @@ end
 -- This week's dungeons as search targets: { dungeon, item, have } for each
 -- item whose dungeon is known; `skipped`: dungeons left out because you're done.
 function Finder.Targets()
-    local w = CurrentWeek()
-    if not w then return nil end
-    local done = QuestDone(w.quest)
+    local q = ShownQuest()
+    if not q then return nil end
+    local done = QuestDone(q)
     local list, skipped, seen = {}, {}, {}
-    for _, item in ipairs(WeekItems(w.quest)) do
+    for _, item in ipairs(WeekItems(q)) do
         local d = item.id and ItemSource(item)
         if d and not seen[d.key] then
             seen[d.key] = true
@@ -619,7 +682,7 @@ function Finder.Targets()
             end
         end
     end
-    return list, skipped, w
+    return list, skipped, q
 end
 
 -- Activity IDs for the targets, all in one category (the game searches one at a time).
@@ -1076,18 +1139,28 @@ local function StatusFor(item, done)
 end
 
 local function RefreshWeek()
-    local w = CurrentWeek()
+    local q, fromLog, w = ShownQuest()
     for _, r in ipairs(panel.rows) do r:Hide() end
     panel.note:Hide()
     local height
-    if w then
-        local done = QuestDone(w.quest)
-        panel.setName:SetText(Color(ACCENT, QuestTitle(w.quest)))
-        local src = ({ log = "from your quest log", pix = "seen at " .. PIX_NAME, manual = "set by you",
-            friend = "from " .. tostring(w.who or "a friend") })[w.source] or ""
-        local state = done and Color(GOOD, "Turned in this week") or (OnQuest(w.quest) and "In your quest log" or "Not taken yet")
-        panel.source:SetText(state .. "  ·  " .. src)
-        local items = WeekItems(w.quest)
+    if q then
+        local done = QuestDone(q)
+        panel.setName:SetText(Color(ACCENT, QuestTitle(q)))
+        local line
+        if fromLog then
+            line = "In your quest log"
+            if not w then
+                line = line .. "  ·  this week's set isn't known yet"
+            elseif w.quest ~= q then
+                line = line .. Color(WARN, " (from an earlier week)") .. "  ·  this week: " .. QuestTitle(w.quest)
+            end
+        else
+            local src = ({ log = "from your quest log", pix = "seen at " .. PIX_NAME, manual = "set by you",
+                friend = "from " .. tostring(w.who or "a friend") })[w.source] or ""
+            line = (done and Color(GOOD, "Turned in this week") or "Not taken yet") .. "  ·  " .. src
+        end
+        panel.source:SetText(line)
+        local items = WeekItems(q)
         for i, item in ipairs(items) do
             local r = panel.rows[i]
             if not r then break end
@@ -1125,16 +1198,16 @@ local function RefreshWeek()
     end
     local reset = NextReset() or (w and w.resetAt)
     panel.footer:SetText(reset and ("Weekly reset in " .. FormatDuration(reset - Now())) or "")
-    panel.find:SetShown(w ~= nil)
+    panel.find:SetShown(q ~= nil)
     return height
 end
 
 local function RefreshAll()
     panel.setName:Hide(); panel.source:Hide(); panel.note:Hide()
     for _, r in ipairs(panel.rows) do r:Hide() end
-    local w = CurrentWeek()
+    local q = ShownQuest()
     local inWeek = {}
-    if w then for _, d in ipairs(WeekDungeons(w.quest)) do inWeek[d.key] = true end end
+    if q then for _, d in ipairs(WeekDungeons(q)) do inWeek[d.key] = true end end
     for i, d in ipairs(DUNGEONS) do
         local r = panel.dRows[i]
         local c = inWeek[d.key] and ACCENT or TEXT_MAIN
@@ -1143,8 +1216,8 @@ local function RefreshAll()
         r.boss:SetText(d.boss or Color(TEXT_DIM, "not known yet"))
         r:Show()
     end
-    panel.footer:SetText(w and Color(ACCENT, "Orange") .. ": this week's dungeons" or "Every dungeon of level 50 and up")
-    panel.find:SetShown(w ~= nil)
+    panel.footer:SetText(q and Color(ACCENT, "Orange") .. ": your quest's dungeons" or "Every dungeon of level 50 and up")
+    panel.find:SetShown(q ~= nil)
     return 52 + #DUNGEONS * 18 + 40
 end
 
@@ -1272,10 +1345,10 @@ function Finder.Attach()
 
 
     function card:UpdateLabel()
-        local w = CurrentWeek()
+        local q, fromLog, w = ShownQuest()
         for _, r in ipairs(self.rows) do r:Hide() end
         local controls = { self.search, self.list, self.skip, self.alert }
-        if not w then
+        if not q then
             self.set:SetText("")
             self.empty:Show()
             for _, c in ipairs(controls) do c:Hide() end
@@ -1286,10 +1359,12 @@ function Finder.Attach()
         self.empty:Hide()
         for _, c in ipairs(controls) do c:Show() end
         self.skip:Update(); self.alert:Update()
-        local done = QuestDone(w.quest)
-        self.set:SetText(QuestTitle(w.quest) .. (done and Color(GOOD, "  (turned in)") or ""))
+        local done = QuestDone(q)
+        local older = fromLog and w and w.quest ~= q
+        self.set:SetText((fromLog and "Your quest: " or "This week: ") .. QuestTitle(q)
+            .. (older and Color(WARN, " (older)") or "") .. (done and Color(GOOD, "  (turned in)") or ""))
         local unknown = 0
-        for i, item in ipairs(WeekItems(w.quest)) do
+        for i, item in ipairs(WeekItems(q)) do
             local r = self.rows[i]
             if not r then break end
             local d, zone, confirmed = ItemSource(item)
@@ -1310,7 +1385,7 @@ function Finder.Attach()
             r.sub:SetText(item.name .. note)
             r:Show()
         end
-        local n = math.min(3, #WeekItems(w.quest))
+        local n = math.min(3, #WeekItems(q))
         local targets = Finder.Targets() or {}
         self.search:ClearAllPoints()
         self.search:SetPoint("TOPLEFT", 10, -52 - n * CARD_ROW - 6)
@@ -1449,10 +1524,11 @@ local function CreateMinimapButton()
     b:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_LEFT")
         GameTooltip:AddLine(ADDON_TITLE, ACCENT[1], ACCENT[2], ACCENT[3])
-        local w = CurrentWeek()
-        if w then
-            GameTooltip:AddLine(QuestTitle(w.quest) .. (QuestDone(w.quest) and Color(GOOD, "  (turned in)") or ""), 1, 1, 1)
-            for _, item in ipairs(WeekItems(w.quest)) do
+        local q, fromLog = ShownQuest()
+        if q then
+            GameTooltip:AddLine((fromLog and "Your quest: " or "This week: ") .. QuestTitle(q)
+                .. (QuestDone(q) and Color(GOOD, "  (turned in)") or ""), 1, 1, 1)
+            for _, item in ipairs(WeekItems(q)) do
                 local d, zone = ItemSource(item)
                 GameTooltip:AddDoubleLine("  " .. item.name, d and d.name or zone or "?", 0.8, 0.8, 0.8, TEXT_DIM[1], TEXT_DIM[2], TEXT_DIM[3])
             end
@@ -1478,13 +1554,16 @@ end
 -- Slash commands
 ---------------------------------------------------------------------------
 local function PrintWeek()
-    local w = CurrentWeek()
-    if not w then
+    local q, fromLog, w = ShownQuest()
+    if not q then
         Print("this week's set isn't known yet. Visit " .. PIX_NAME .. " in Booty Bay.")
         return
     end
-    Print("this week: " .. Color(ACCENT, QuestTitle(w.quest)) .. (QuestDone(w.quest) and Color(GOOD, " (turned in)") or ""))
-    for _, item in ipairs(WeekItems(w.quest)) do
+    Print((fromLog and "your quest: " or "this week: ") .. Color(ACCENT, QuestTitle(q)) .. (QuestDone(q) and Color(GOOD, " (turned in)") or ""))
+    if fromLog and w and w.quest ~= q then
+        print("   (from an earlier week; this week Pix offers " .. QuestTitle(w.quest) .. ")")
+    end
+    for _, item in ipairs(WeekItems(q)) do
         local d, zone, confirmed = ItemSource(item)
         print("   " .. item.name .. " - " .. (d and ((d.boss or "last boss") .. ", " .. d.name) or zone or "dungeon not known")
             .. ((d or zone) and not confirmed and " (guess)" or ""))
@@ -1594,10 +1673,9 @@ end
 local handlers = {
     QUEST_ACCEPTED = function(a, b) OnQuestAccepted(b or a) end,
     QUEST_TURNED_IN = function(questID)
-        if SET_BY_QUEST[questID] or db.unknownSets[questID] then
-            SetWeek(questID, "log")
-            RefreshSoon()
-        end
+        if not (SET_BY_QUEST[questID] or db.unknownSets[questID]) then return end
+        if not TakenEarlier(questID) then SetWeek(questID, "log") end
+        RefreshSoon()
     end,
     QUEST_LOG_UPDATE = function() RefreshSoon() end,
     GOSSIP_SHOW = function() ScanGossip(); RefreshSoon() end,
