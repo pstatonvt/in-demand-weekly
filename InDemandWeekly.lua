@@ -98,6 +98,9 @@ local DEFAULTS = {
     shareGuild = true,
     shareParty = true,
     openOnAccept = true,
+    skipDone = true,     -- leave out dungeons whose item you already have
+    alertGroups = true,  -- sound and message when a new group appears for your dungeons
+    autoBlocked = false, -- the game refused a background search once: never try again
     week = nil,          -- { quest, resetAt, source, title }
     history = {},        -- { { resetAt, quest }, ... } oldest first
     learned = {},        -- [itemID] = dungeon key or zone name where it was seen dropping
@@ -116,7 +119,7 @@ local function IsSecret(v) return issecretvalue ~= nil and issecretvalue(v) and 
 local function Sanitize()
     if type(InDemandWeeklyDB) ~= "table" then InDemandWeeklyDB = {} end
     db = InDemandWeeklyDB
-    for _, k in ipairs({ "showMinimap", "shareGuild", "shareParty", "openOnAccept" }) do
+    for _, k in ipairs({ "showMinimap", "shareGuild", "shareParty", "openOnAccept", "skipDone", "alertGroups", "autoBlocked" }) do
         if type(db[k]) ~= "boolean" then db[k] = DEFAULTS[k] end
     end
     db.minimapAngle = IsNumber(db.minimapAngle) and (db.minimapAngle % 360) or DEFAULTS.minimapAngle
@@ -597,26 +600,33 @@ function Finder.Activities()
     return byKey
 end
 
--- Search the Looking For Group list for this week's three dungeons. Needs a
--- click or key press (the game only lets addons search in answer to one).
-function Finder.Search()
-    if InCombatLockdown and InCombatLockdown() then
-        Print("can't search during combat.")
-        return false
-    end
+-- This week's dungeons as search targets: { dungeon, item, have } for each
+-- item whose dungeon is known; `skipped`: dungeons left out because you're done.
+function Finder.Targets()
     local w = CurrentWeek()
-    if not w then
-        Print("this week's set isn't known yet. Visit " .. PIX_NAME .. " in Booty Bay, or ask a guildmate who has the addon.")
-        return false
+    if not w then return nil end
+    local done = QuestDone(w.quest)
+    local list, skipped, seen = {}, {}, {}
+    for _, item in ipairs(WeekItems(w.quest)) do
+        local d = item.id and ItemSource(item)
+        if d and not seen[d.key] then
+            seen[d.key] = true
+            local have = done or ItemCount(item.id) > 0
+            if have and db.skipDone then
+                skipped[#skipped + 1] = d.name
+            else
+                list[#list + 1] = d
+            end
+        end
     end
-    if not (C_LFGList and C_LFGList.Search) then
-        Print("the Looking For Group search isn't available on this client.")
-        return false
-    end
-    activityCache = nil
+    return list, skipped, w
+end
+
+-- Activity IDs for the targets, all in one category (the game searches one at a time).
+function Finder.Ids(targets)
     local acts = Finder.Activities() or {}
     local ids, category, found, missing = {}, nil, {}, {}
-    for _, d in ipairs(WeekDungeons(w.quest)) do
+    for _, d in ipairs(targets) do
         local a = acts[d.key]
         if a and (not category or a.category == category) then
             category = category or a.category
@@ -628,22 +638,175 @@ function Finder.Search()
             missing[#missing + 1] = d.name
         end
     end
-    if #ids == 0 then
-        Print("none of this week's dungeons are in the Looking For Group list for you right now"
-            .. (#missing > 0 and (" (" .. table.concat(missing, ", ") .. ")") or "") .. ".")
-        return false
+    return ids, category, found, missing
+end
+
+-- What's in the way of searching or listing, or nil plus the IDs.
+local function Prepare(verb)
+    if InCombatLockdown and InCombatLockdown() then return "can't " .. verb .. " during combat." end
+    local targets, skipped, w = Finder.Targets()
+    if not w then
+        return "this week's set isn't known yet. Visit " .. PIX_NAME .. " in Booty Bay, or ask a guildmate who has the addon."
     end
+    if not C_LFGList then return "the Looking For Group window isn't available on this client." end
+    if #targets == 0 then
+        if #skipped > 0 then
+            return "you have every item this week, so there's nothing left to " .. verb .. ". Untick \"Skip dungeons I'm done with\" to " .. verb .. " anyway."
+        end
+        return "where this week's items drop isn't known yet, so there's nothing to " .. verb .. "."
+    end
+    activityCache = nil
+    local ids, category, found, missing = Finder.Ids(targets)
+    if #ids == 0 then
+        return "none of this week's dungeons are in the Looking For Group list for you right now ("
+            .. table.concat(missing, ", ") .. ")."
+    end
+    return nil, ids, category, found, missing
+end
+
+-- Search the Looking For Group list for this week's dungeons. Needs a click or
+-- key press (the game only lets addons search in answer to one).
+function Finder.Search()
+    local problem, ids, category, found, missing = Prepare("search")
+    if problem then Print(problem); return false end
+    if not C_LFGList.Search then Print("the Looking For Group search isn't available on this client."); return false end
     local ok, err = pcall(C_LFGList.Search, category, 0, 0, nil, false, nil, ids)
     if not ok then
-        Print("the game refused the search (" .. tostring(err) .. "). Click the button on the Looking For Group window instead.")
+        Print("the game refused the search (" .. tostring(err) .. ").")
         return false
     end
     Finder.lastSearch = found
-    if #missing > 0 then
-        Print("not in the Looking For Group list: " .. table.concat(missing, ", ") .. ".")
-    end
+    Finder.watchIds = ids
+    if #missing > 0 then Print("not in the Looking For Group list: " .. table.concat(missing, ", ") .. ".") end
     if Finder.button and Finder.button.UpdateLabel then Finder.button:UpdateLabel() end
     return true
+end
+
+-- Can this character post or change a listing right now?
+local function CanList()
+    if IsInGroup and IsInGroup() and UnitIsGroupLeader and not UnitIsGroupLeader("player") then
+        return false, "Only your group leader can list the group."
+    end
+    return true
+end
+
+local function HasListing()
+    local fn = C_LFGList and C_LFGList.HasActiveEntryInfo
+    if not fn then return false end
+    local ok, has = pcall(fn)
+    return ok and has == true
+end
+
+-- List yourself (or your group) for this week's dungeons, or change your
+-- listing to them. The game's listing has no title; its dungeons say it all.
+function Finder.List()
+    local problem, ids, _, found = Prepare("list")
+    if problem then Print(problem); return false end
+    local can, why = CanList()
+    if not can then Print(why); return false end
+    local fn = HasListing() and C_LFGList.UpdateListing or C_LFGList.CreateListing
+    if not fn then Print("listing a group isn't available on this client."); return false end
+    local info = { activityIDs = ids, newPlayerFriendly = false }
+    if not HasListing() then
+        -- The game asks for a play style; keep the one picked in its window, or "relaxed".
+        local view = LFGListingFrame and LFGListingFrame.ActivityView
+        local style = view and view.generalPlaystyle
+        if not style and Enum and Enum.LFGEntryGeneralPlaystyle then style = Enum.LFGEntryGeneralPlaystyle.FunRelaxed end
+        info.generalPlaystyle = style
+    end
+    local updating = HasListing()
+    local ok, err = pcall(fn, info)
+    if not ok then
+        Print("the game refused the listing (" .. tostring(err) .. "). Use the Listing tab instead.")
+        return false
+    end
+    Print((updating and "updated your listing to " or "listed you for ") .. table.concat(found, ", ") .. ".")
+    if Finder.button and Finder.button.UpdateLabel then Finder.button:UpdateLabel() end
+    return true
+end
+
+-- New groups for your dungeons: checked whenever search results arrive (yours,
+-- the window's, or the quiet background search).
+local seenResults, baselineDone, lastAlertSound = {}, false, 0
+
+local function ResultIDs()
+    local api = C_LFGList
+    local getter = api and (api.GetSearchResults or api.GetFilteredSearchResults)
+    if not getter then return {} end
+    local ok, _, list = pcall(getter)
+    return (ok and type(list) == "table") and list or {}
+end
+
+function Finder.CheckResults()
+    if not db.alertGroups or not (C_LFGList and C_LFGList.GetSearchResultInfo) then return end
+    local targets = Finder.Targets()
+    if not targets or #targets == 0 then return end
+    local acts = Finder.Activities() or {}
+    local wanted = {}
+    for _, d in ipairs(targets) do
+        for _, id in ipairs(acts[d.key] and acts[d.key].ids or {}) do wanted[id] = d.name end
+    end
+    local me = UnitName and UnitName("player")
+    local fresh = {}
+    for _, rid in ipairs(ResultIDs()) do
+        local ok, info = pcall(C_LFGList.GetSearchResultInfo, rid)
+        if ok and type(info) == "table" and not info.isDelisted and not info.hasSelf then
+            local leader = info.leaderName
+            if IsSecret(leader) then leader = nil end
+            local key = tostring(leader or rid)
+            local dungeon
+            for _, a in ipairs(type(info.activityIDs) == "table" and info.activityIDs or { info.activityID }) do
+                if wanted[a] then dungeon = wanted[a]; break end
+            end
+            if dungeon and leader ~= me and not seenResults[key] then
+                seenResults[key] = true
+                fresh[#fresh + 1] = { leader = leader, dungeon = dungeon, size = info.numMembers }
+            end
+        end
+    end
+    if #fresh == 0 then baselineDone = true; return end
+    local text
+    if not baselineDone then
+        baselineDone = true
+        text = #fresh .. " group" .. (#fresh == 1 and "" or "s") .. " up for your weekly dungeons."
+    else
+        local g = fresh[1]
+        text = "new group for " .. g.dungeon .. (g.leader and (": " .. g.leader:match("^[^-]+")) or "")
+            .. (IsNumber(g.size) and (" (" .. g.size .. " in group)") or "")
+            .. (#fresh > 1 and (", and " .. (#fresh - 1) .. " more") or "") .. "."
+    end
+    Print(text .. " Open Looking For Group to join.")
+    if GetTime() - lastAlertSound > 10 then
+        lastAlertSound = GetTime()
+        if PlaySound and SOUNDKIT and SOUNDKIT.RAID_WARNING then pcall(PlaySound, SOUNDKIT.RAID_WARNING) end
+        if RaidNotice_AddMessage and RaidWarningFrame and ChatTypeInfo and ChatTypeInfo.RAID_WARNING then
+            pcall(RaidNotice_AddMessage, RaidWarningFrame, ADDON_TITLE .. ": " .. text, ChatTypeInfo.RAID_WARNING)
+        end
+    end
+end
+
+-- A quiet search every minute while you're out in the world with the window
+-- closed, so alerts come without refreshing. If the game says addons may only
+-- search on a click, it's never tried again and alerts come from your own searches.
+local autoPending = false
+function Finder.AutoSearch()
+    if not db.alertGroups or db.autoBlocked then return end
+    if InCombatLockdown and InCombatLockdown() then return end
+    if IsInInstance and select(1, IsInInstance()) then return end
+    if LFGParentFrame and LFGParentFrame:IsShown() then return end
+    if not (C_LFGList and C_LFGList.Search) then return end
+    local problem, ids, category = Prepare("search")
+    if problem then return end
+    autoPending = true
+    pcall(C_LFGList.Search, category, 0, 0, nil, false, nil, ids)
+    C_Timer.After(1, function() autoPending = false end)
+end
+
+function Finder.OnBlocked(addon)
+    if addon ~= ADDON_NAME or not autoPending then return end
+    autoPending = false
+    db.autoBlocked = true
+    Print("the game only lets addons search on a click, so alerts will come when you search (the Weekly Dungeon Filter button or the game's own).")
 end
 
 ---------------------------------------------------------------------------
@@ -1064,25 +1227,58 @@ function Finder.Attach()
     end, { "Shows only groups for the dungeons above.", "The game's own Search button goes back to its normal filter." })
     card.search:SetHeight(24)
 
+    card.list = Button(card, "List my group for these", CARD_W - 20, function()
+        Finder.List()
+        card:UpdateLabel()
+    end, function()
+        local lines = { "Lists you (or your group) in Looking For Group for the dungeons above, so others can find you." }
+        if HasListing() then lines[1] = "Changes your current listing to the dungeons above." end
+        local can, why = CanList()
+        if not can then lines[#lines + 1] = Color(WARN, why) end
+        lines[#lines + 1] = Color(TEXT_DIM, "Delist with the game's own button on the Listing tab.")
+        return lines
+    end)
+    card.list:SetHeight(24)
+    card.list:SetPoint("TOPLEFT", card.search, "BOTTOMLEFT", 0, -6)
+
+    card.skip = Checkbox(card, "Skip dungeons I'm done with",
+        "Leave out dungeons whose item you already have (or all of them once the quest is turned in).",
+        function() return db.skipDone end, function(v) db.skipDone = v; Finder.lastSearch = nil; card:UpdateLabel() end)
+    card.skip:SetWidth(CARD_W - 20)
+    card.skip:SetPoint("TOPLEFT", card.list, "BOTTOMLEFT", 0, -8)
+    card.alert = Checkbox(card, "Alert me about new groups",
+        "A sound and a message when a new group appears for these dungeons, so you don't have to keep refreshing.",
+        function() return db.alertGroups end, function(v) db.alertGroups = v end)
+    card.alert:SetWidth(CARD_W - 20)
+    card.alert:SetPoint("TOPLEFT", card.skip, "BOTTOMLEFT", 0, -2)
+
     card.status = Text(card, 10, TEXT_DIM, "CENTER")
-    card.status:SetPoint("TOPLEFT", card.search, "BOTTOMLEFT", 0, -5)
-    card.status:SetPoint("TOPRIGHT", card.search, "BOTTOMRIGHT", 0, -5)
+    card.status:SetPoint("TOPLEFT", card.alert, "BOTTOMLEFT", 0, -6)
+    card.status:SetPoint("RIGHT", card, "RIGHT", -10, 0)
+
+    local function SetUsable(b, on)
+        b:SetEnabled(on)
+        b:SetAlpha(on and 1 or 0.45)
+    end
 
     function card:UpdateLabel()
         local w = CurrentWeek()
         for _, r in ipairs(self.rows) do r:Hide() end
+        local controls = { self.search, self.list, self.skip, self.alert }
         if not w then
             self.set:SetText("")
             self.empty:Show()
-            self.search:Hide()
+            for _, c in ipairs(controls) do c:Hide() end
             self.status:SetText("")
             self:SetHeight(110)
             return
         end
         self.empty:Hide()
+        for _, c in ipairs(controls) do c:Show() end
+        self.skip:Update(); self.alert:Update()
         local done = QuestDone(w.quest)
         self.set:SetText(QuestTitle(w.quest) .. (done and Color(GOOD, "  (turned in)") or ""))
-        local searchable = 0
+        local unknown = 0
         for i, item in ipairs(WeekItems(w.quest)) do
             local r = self.rows[i]
             if not r then break end
@@ -1090,31 +1286,37 @@ function Finder.Attach()
             local have = done or (item.id and ItemCount(item.id) > 0)
             local c = have and GOOD or (d and ACCENT or TEXT_DIM)
             r.mark:SetColorTexture(c[1], c[2], c[3], 1)
+            local dim = not d or (have and db.skipDone)
             if d then
-                searchable = searchable + 1
                 r.name:SetText(d.name .. ((not confirmed) and Color(WARN, " ?") or ""))
-                r.name:SetTextColor(TEXT_MAIN[1], TEXT_MAIN[2], TEXT_MAIN[3])
             else
+                unknown = unknown + 1
                 r.name:SetText(zone or "Dungeon not known yet")
-                r.name:SetTextColor(TEXT_DIM[1], TEXT_DIM[2], TEXT_DIM[3])
             end
-            r.sub:SetText(item.name .. (have and Color(GOOD, "  - have it") or ""))
+            local tc = dim and TEXT_DIM or TEXT_MAIN
+            r.name:SetTextColor(tc[1], tc[2], tc[3])
+            local note = ""
+            if have then note = Color(GOOD, db.skipDone and "  - done, skipped" or "  - have it") end
+            r.sub:SetText(item.name .. note)
             r:Show()
         end
         local n = math.min(3, #WeekItems(w.quest))
+        local targets = Finder.Targets() or {}
         self.search:ClearAllPoints()
         self.search:SetPoint("TOPLEFT", 10, -52 - n * CARD_ROW - 6)
-        self.search:Show()
-        self.search:SetEnabled(searchable > 0)
-        self.search:SetAlpha(searchable > 0 and 1 or 0.45)
+        SetUsable(self.search, #targets > 0)
+        SetUsable(self.list, #targets > 0 and (CanList()))
+        self.list:SetLabel(HasListing() and "Update my listing to these" or "List my group for these")
         if Finder.lastSearch and #Finder.lastSearch > 0 then
             self.status:SetText(Color(GOOD, "Filter on") .. ": showing " .. #Finder.lastSearch .. " dungeon" .. (#Finder.lastSearch == 1 and "" or "s"))
-        elseif searchable < n then
+        elseif #targets == 0 and n > 0 and unknown < n then
+            self.status:SetText(Color(GOOD, "You have everything for this week."))
+        elseif unknown > 0 then
             self.status:SetText("Unknown dungeons are left out of the search.")
         else
             self.status:SetText("")
         end
-        self:SetHeight(52 + n * CARD_ROW + 6 + 24 + 24)
+        self:SetHeight(52 + n * CARD_ROW + 6 + 24 + 6 + 24 + 8 + 20 + 2 + 20 + 26)
     end
     card:SetScript("OnShow", function(self) Safe("card", self.UpdateLabel, self) end)
     local b = card
@@ -1149,6 +1351,8 @@ local function CreateSettingsPage()
         { "Share with my guild", "Tell guildmates with the addon which set is up (and ask them when you don't know).", "shareGuild" },
         { "Share with my group", "Tell party and raid members with the addon which set is up.", "shareParty" },
         { "Open the panel when I take the quest", "Shows the three items and their dungeons as soon as you accept the quest.", "openOnAccept" },
+        { "Skip dungeons I'm done with", "Searching and listing leave out dungeons whose item you already have.", "skipDone" },
+        { "Alert me about new groups", "A sound and a message when a new group appears for this week's dungeons.", "alertGroups" },
     }
     local prev = d
     for _, o in ipairs(opts) do
@@ -1275,6 +1479,7 @@ local function Help()
     print("   /idw week - print this week's set and its dungeons")
     print("   /idw dungeons - every dungeon of level 50 and up")
     print("   /idw find - search Looking For Group for this week's dungeons")
+    print("   /idw list - list yourself or your group for this week's dungeons")
     print("   /idw set 1-4 - say which set it is yourself (1 Blackrock, 2 Dire Maul, 3 and 4 the others)")
     print("   /idw share - tell your guild and group which set is up")
     print("   /idw forget - forget this week's set")
@@ -1305,6 +1510,8 @@ SlashCmdList.INDEMANDWEEKLY = function(msg)
         SetWeek(s.quest, "manual")
         Print("this week's set is now " .. Color(ACCENT, QuestTitle(s.quest)) .. ".")
         Refresh(true)
+    elseif cmd == "list" then
+        Finder.List()
     elseif cmd == "share" then
         lastSent = {}
         Comms.Announce()
@@ -1340,12 +1547,15 @@ local function Initialize()
     end
     for _, e in ipairs({ "QUEST_ACCEPTED", "QUEST_TURNED_IN", "QUEST_LOG_UPDATE", "GOSSIP_SHOW", "QUEST_GREETING",
         "QUEST_DETAIL", "CHAT_MSG_LOOT", "BAG_UPDATE_DELAYED", "ENCOUNTER_END", "CHAT_MSG_ADDON",
-        "GROUP_ROSTER_UPDATE", "ADDON_LOADED", "PLAYER_ENTERING_WORLD" }) do
+        "GROUP_ROSTER_UPDATE", "ADDON_LOADED", "PLAYER_ENTERING_WORLD", "LFG_LIST_SEARCH_RESULTS_RECEIVED",
+        "LFG_LIST_SEARCH_RESULT_UPDATED", "LFG_LIST_ACTIVE_ENTRY_UPDATE", "ADDON_ACTION_BLOCKED",
+        "ADDON_ACTION_FORBIDDEN" }) do
         TryRegister(e)
     end
     initialized = true
     Finder.Attach()
     for itemID in pairs(SET_BY_ITEM) do bagCounts[itemID] = ItemCount(itemID) end
+    C_Timer.NewTicker(60, function() Safe("background search", Finder.AutoSearch) end)
     -- The quest log fills in a moment after login.
     C_Timer.After(3, function()
         Safe("login", function()
@@ -1356,7 +1566,7 @@ local function Initialize()
     end)
 end
 
-local refreshPending = false
+local refreshPending, checkPending = false, false
 local function RefreshSoon()
     if refreshPending then return end
     refreshPending = true
@@ -1383,7 +1593,18 @@ local handlers = {
         end
     end,
     CHAT_MSG_ADDON = function(...) Comms.OnMessage(...) end,
-    GROUP_ROSTER_UPDATE = function() Comms.Ask("PARTY"); Comms.Announce("PARTY") end,
+    GROUP_ROSTER_UPDATE = function() Comms.Ask("PARTY"); Comms.Announce("PARTY"); RefreshSoon() end,
+    LFG_LIST_SEARCH_RESULTS_RECEIVED = function()
+        C_Timer.After(0.5, function() Safe("new groups", Finder.CheckResults) end)
+    end,
+    LFG_LIST_SEARCH_RESULT_UPDATED = function()
+        if checkPending then return end
+        checkPending = true
+        C_Timer.After(2, function() checkPending = false; Safe("new groups", Finder.CheckResults) end)
+    end,
+    LFG_LIST_ACTIVE_ENTRY_UPDATE = function() RefreshSoon() end,
+    ADDON_ACTION_BLOCKED = function(addon) Finder.OnBlocked(addon) end,
+    ADDON_ACTION_FORBIDDEN = function(addon) Finder.OnBlocked(addon) end,
     ADDON_LOADED = function(name)
         if name == "Blizzard_GroupFinder_VanillaStyle" or LFGBrowseFrame then Finder.Attach() end
     end,

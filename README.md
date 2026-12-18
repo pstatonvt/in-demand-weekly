@@ -8,6 +8,9 @@
 - **The three items.** For each item you see its icon, the boss and dungeon that drop it, whether it's already in your bags, and whether you've turned the quest in this week.
 - **Learns from loot.** Some drop locations are still guesses and are marked "(guess)". The first time anyone near you loots one of these items, the addon records the real dungeon.
 - **One-click group search.** A **Weekly Dungeon Filter** card sits beside the Looking For Group window's Browse tab. It lists this week's three dungeons, marks the items you already have, and its **Search these dungeons** button shows only groups for those dungeons. The game's own Search button goes back to its normal filter.
+- **Skip what you're done with.** If you already have a dungeon's item (or have turned the quest in), searching and listing leave that dungeon out. You can turn this off on the card.
+- **List your group.** "List my group for these" lists you, or your group if you lead it, in Looking For Group for the dungeons you still need. If you're already listed, it changes your listing to those dungeons instead. The game's listing has no title field, so the dungeons themselves show what you're running.
+- **Alerts for new groups.** A sound, an on-screen warning and a chat line appear when a new group shows up for your dungeons. While you're out in the world with the window closed, the addon also searches quietly once a minute, so you don't have to keep refreshing. If the game only allows searches on a click, the addon stops searching in the background and alerts come from your own searches.
 - **Every level 50+ dungeon.** The "All dungeons" tab lists each one with its level range and last boss, and highlights this week's dungeons.
 - **Prediction.** When this week's set isn't known yet, the addon shows last week's set and the set that followed it the last time it came up.
 - Shows a minimap button (works with button collectors) and a page under Esc > Options > AddOns.
@@ -20,6 +23,7 @@
 | `/idw week` | Print this week's set and its dungeons in chat |
 | `/idw dungeons` | List every dungeon of level 50 and up |
 | `/idw find` | Search Looking For Group for this week's dungeons |
+| `/idw list` | List yourself or your group for this week's dungeons |
 | `/idw set 1-4` | Set this week's quest yourself (1 Blackrock, 2 Dire Maul, 3 and 4 the others) |
 | `/idw share` | Tell your guild and group which set is up |
 | `/idw forget` | Forget this week's set |
