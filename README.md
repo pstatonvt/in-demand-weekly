@@ -1,0 +1,36 @@
+![In Demand Weekly](assets/banner.png)
+
+**In Demand Weekly** is for WoW Forever. Each week, Pix Xizzix in Booty Bay offers one "In Demand" quest. It asks for three items, each dropped by the last boss of a different dungeon. This addon tracks which set is up this week and where each item drops, and it can search the Looking For Group window for just those three dungeons.
+
+## Features
+
+- **This week's set.** The addon learns which set is up when you take the quest, when you talk to Pix, or when a guildmate or party member who also runs the addon tells it. It remembers the set until the weekly reset.
+- **The three items.** For each item you see its icon, the boss and dungeon that drop it, whether it's already in your bags, and whether you've turned the quest in this week.
+- **Learns from loot.** Some drop locations are still guesses and are marked "(guess)". The first time anyone near you loots one of these items, the addon records the real dungeon.
+- **One-click group search.** An **In Demand** button sits beside the Looking For Group window's Browse tab. It searches for this week's three dungeons only. The game's own Search button goes back to its normal filter.
+- **Every level 50+ dungeon.** The "All dungeons" tab lists each one with its level range and last boss, and highlights this week's dungeons.
+- **Prediction.** When this week's set isn't known yet, the addon shows last week's set and the set that followed it the last time it came up.
+- Shows a minimap button (works with button collectors) and a page under Esc > Options > AddOns.
+
+## Usage
+
+| Command | What it does |
+|---|---|
+| `/idw` (or `/indemand`) | Show or hide the panel |
+| `/idw week` | Print this week's set and its dungeons in chat |
+| `/idw dungeons` | List every dungeon of level 50 and up |
+| `/idw find` | Search Looking For Group for this week's dungeons |
+| `/idw set 1-4` | Set this week's quest yourself (1 Blackrock, 2 Dire Maul, 3 and 4 the others) |
+| `/idw share` | Tell your guild and group which set is up |
+| `/idw forget` | Forget this week's set |
+| `/idw minimap` | Show or hide the minimap button |
+
+Minimap button: left-click shows this week's set, right-click shows all dungeons, and dragging moves the button.
+
+## Installation
+
+Unzip into `World of Warcraft\_forever_\Interface\AddOns\` so you have `AddOns\InDemandWeekly\InDemandWeekly.toc`, then restart the game.
+
+## Support
+
+Enjoying it? [Buy me a coffee](https://buymeacoffee.com/pstaton)
